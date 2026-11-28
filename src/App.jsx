@@ -2526,10 +2526,11 @@ function saveMonth(m){try{sessionStorage.setItem("sched-month",JSON.stringify(m)
 async function fetchShifts(){
   const {data,error}=await sb.from("schedule_shifts").select("*");
   if(error||!data)return{};
-  // Convert array to {month-day: [...shifts]} map
+  // Convert array to {year-month-day: [...shifts]} map (month 0–11). Keys saved before the year was
+  // stored look like "10-27"; those are all from 2026.
   const map={};
   data.forEach(row=>{
-    const key=row.day_key;
+    const key=/^\d+-\d+$/.test(row.day_key)?`2026-${row.day_key}`:row.day_key;
     if(!map[key])map[key]=[];
     map[key].push({id:row.id,name:row.name,startTime:row.start_time,endTime:row.end_time,notes:row.notes||""});
   });
@@ -2659,6 +2660,8 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
   const currentYear=now.getFullYear();
   const saved=loadMonth();
   const [month,setMonth]=useState(saved?saved.month:now.getMonth());
+  const [year,setYear]=useState(saved?.year??currentYear);   // the year being viewed
+  function stepMonth(dir){const t=new Date(year,month+dir,1);setYear(t.getFullYear());setMonth(t.getMonth());}
   const [shifts,setShifts]=useState({});
   const [shiftsLoading,setShiftsLoading]=useState(true);
   const [focusDay,setFocusDay]=useState(null);
@@ -2681,7 +2684,7 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
   const accent=isDark?"#8b91ff":"#4f56d6";
   const inp={};
 
-  useEffect(()=>{saveMonth({month});},[month]);
+  useEffect(()=>{saveMonth({month,year});},[month,year]);
 
   // Load shifts from Supabase on mount
   useEffect(()=>{
@@ -2716,9 +2719,9 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
 
   // Last week's shifts for the empty days of the week containing `day` (Sun–Sat)
   function weekPlan(day){
-    const start=day-new Date(currentYear,month,day).getDay();
-    const at=o=>new Date(currentYear,month,start+o);
-    const key=d=>`${d.getMonth()}-${d.getDate()}`, nice=d=>`${MONTH_NAMES[d.getMonth()].slice(0,3)} ${d.getDate()}`;
+    const start=day-new Date(year,month,day).getDay();
+    const at=o=>new Date(year,month,start+o);
+    const key=d=>`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`, nice=d=>`${MONTH_NAMES[d.getMonth()].slice(0,3)} ${d.getDate()}`;
     const plan=[];
     for(let i=0;i<7;i++){const k=key(at(i)),src=shifts[key(at(i-7))]||[];if(src.length&&!(shifts[k]||[]).length)plan.push({k,src});}
     return {plan,count:plan.reduce((a,x)=>a+x.src.length,0),from:`${nice(at(-7))} – ${nice(at(-1))}`,to:`${nice(at(0))} – ${nice(at(6))}`};
@@ -2736,13 +2739,13 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
     }
   }
 
-  const firstDay=new Date(currentYear,month,1).getDay();
-  const daysInMonth=new Date(currentYear,month+1,0).getDate();
+  const firstDay=new Date(year,month,1).getDay();
+  const daysInMonth=new Date(year,month+1,0).getDate();
   const cells=[];
   for(let i=0;i<firstDay;i++)cells.push(null);
   for(let d=1;d<=daysInMonth;d++)cells.push(d);
 
-  function dayKey(d){return `${month}-${d}`;}
+  function dayKey(d){return `${year}-${month}-${d}`;}
   function dayShifts(d){return shifts[dayKey(d)]||[];}
 
   async function addOrUpdateShift(){
@@ -2792,7 +2795,7 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
   // ── Day detail view ────────────────────────────────────────────────────────
   if(focusDay!==null){
     const daySh=dayShifts(focusDay);
-    const dow=new Date(currentYear,month,focusDay).getDay();
+    const dow=new Date(year,month,focusDay).getDay();
     const hrs=storeHoursFor(storeHours,dow);
     const gaps=coverageGaps(daySh,hrs);
     const autoPresets=shiftPresets(hrs);
@@ -2974,7 +2977,7 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
   const SS_RATE=0.062, MED_RATE=0.0145;
   const money=x=>"$"+x.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
   const green="var(--success)", red="#e07070";
-  const isThisMonth=month===now.getMonth();
+  const isThisMonth=month===now.getMonth()&&year===currentYear;
   // Sun–Sat weeks of this month (clipped to the month), and each person's hours in each
   const weeks=[];
   for(let d=1;d<=daysInMonth;d++){const w=Math.floor((firstDay+d-1)/7);(weeks[w]=weeks[w]||{first:d,last:d}).last=d;}
@@ -2987,6 +2990,23 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
   const monthHrs=Object.values(people).flat().reduce((a,h)=>a+h,0);
   const monthShifts=cells.reduce((a,d)=>a+(d?dayShifts(d).length:0),0);
   const mon=MONTH_NAMES[month].slice(0,3);
+  // The viewed year: hours per month and per person,
+  // split into worked (through today) and still scheduled.
+  const yearByMonth=Array(12).fill(0), yearPeople={};
+  let yearDone=0;
+  const shiftYears=new Set();
+  Object.entries(shifts).forEach(([key,list])=>{
+    const [y,m,d]=key.split("-").map(Number); if(isNaN(y)||isNaN(m)||isNaN(d))return;
+    if((list||[]).length)shiftYears.add(y);
+    if(y!==year)return;
+    const past=new Date(y,m,d)<=now;
+    (list||[]).forEach(x=>{
+      const h=parseHours(x.startTime,x.endTime), n=canon(x.name); if(!h)return;
+      yearByMonth[m]+=h; if(past)yearDone+=h;
+      if(n)yearPeople[n]=(yearPeople[n]||0)+h;
+    });
+  });
+  const yearHrs=yearByMonth.reduce((a,h)=>a+h,0);
   const navBtn={width:40,height:40,borderRadius:12,background:"var(--surface-2)",border:`1px solid ${border}`,color:text,fontSize:18,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"inherit",flexShrink:0};
   const num={fontVariantNumeric:"tabular-nums",textAlign:"right"};
   return(
@@ -3012,15 +3032,15 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
       <div style={{padding:"14px 12px"}}>
         {/* Month switcher + month at a glance */}
         <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
-          <button aria-label="Previous month" onClick={()=>setMonth(m=>(m+11)%12)} style={navBtn}>‹</button>
+          <button aria-label="Previous month" onClick={()=>stepMonth(-1)} style={navBtn}>‹</button>
           <div style={{flex:1,textAlign:"center",minWidth:0}}>
-            <div style={{fontSize:20,fontWeight:700,color:text,lineHeight:1.2}}>{MONTH_NAMES[month]}</div>
+            <div style={{fontSize:20,fontWeight:700,color:text,lineHeight:1.2}}>{MONTH_NAMES[month]} <span style={{color:sub,fontWeight:600}}>{year}</span></div>
             <div style={{fontSize:11,color:sub,marginTop:2}}>{monthShifts?`${monthShifts} shift${monthShifts!==1?"s":""} · ${+monthHrs.toFixed(1)}h · ${money(monthHrs*HOURLY_RATE)}`:"Nothing scheduled yet"}</div>
           </div>
-          <button aria-label="Next month" onClick={()=>setMonth(m=>(m+1)%12)} style={navBtn}>›</button>
+          <button aria-label="Next month" onClick={()=>stepMonth(1)} style={navBtn}>›</button>
         </div>
         {!isThisMonth&&<div style={{textAlign:"center",marginTop:-4,marginBottom:10}}>
-          <button onClick={()=>setMonth(now.getMonth())} style={{minHeight:32,padding:"4px 14px",borderRadius:16,border:`1px solid ${accent}66`,background:"transparent",color:accent,fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit"}}>Back to today</button>
+          <button onClick={()=>{setMonth(now.getMonth());setYear(currentYear);}} style={{minHeight:32,padding:"4px 14px",borderRadius:16,border:`1px solid ${accent}66`,background:"transparent",color:accent,fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit"}}>Back to today</button>
         </div>}
 
         {/* Calendar */}
@@ -3037,8 +3057,8 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
               const names=[...new Set(sh.map(x=>canon(x.name)).filter(Boolean))];
               const hrsDay=sh.reduce((a,x)=>a+parseHours(x.startTime,x.endTime),0);
               const isToday=isThisMonth&&day===now.getDate();
-              const isPast=isThisMonth?day<now.getDate():month<now.getMonth();
-              const gap=sh.length>0&&coverageGaps(sh,storeHoursFor(storeHours,new Date(currentYear,month,day).getDay())).length>0;
+              const isPast=isThisMonth?day<now.getDate():(year<currentYear||(year===currentYear&&month<now.getMonth()));
+              const gap=sh.length>0&&coverageGaps(sh,storeHoursFor(storeHours,new Date(year,month,day).getDay())).length>0;
               return(
                 <button key={day} className="cal-day" onClick={()=>{setFocusDay(day);setAddingName(false);}} aria-label={`${MONTH_NAMES[month]} ${day}${sh.length?`, ${sh.length} shifts`:""}`}
                   style={{background:isToday?("var(--info-soft)"):card,border:"none",padding:"6px 4px 5px",minHeight:70,cursor:"pointer",position:"relative",display:"flex",flexDirection:"column",alignItems:"stretch",gap:4,fontFamily:"inherit",textAlign:"left"}}>
@@ -3060,7 +3080,7 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
         </div>
         <div style={{display:"flex",flexWrap:"wrap",gap:"4px 14px",fontSize:11,color:sub,marginTop:8,padding:"0 4px"}}>
           <span>Tap a day to add or edit shifts</span>
-          {cells.some(d=>d&&dayShifts(d).length&&coverageGaps(dayShifts(d),storeHoursFor(storeHours,new Date(currentYear,month,d).getDay())).length)&&(
+          {cells.some(d=>d&&dayShifts(d).length&&coverageGaps(dayShifts(d),storeHoursFor(storeHours,new Date(year,month,d).getDay())).length)&&(
             <span style={{display:"inline-flex",alignItems:"center",gap:5}}><span style={{width:6,height:6,borderRadius:"50%",background:red}}/>Gap in open hours</span>
           )}
         </div>
@@ -3151,6 +3171,58 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
                 );
               })}
               <div style={{fontSize:10.5,color:sub,marginTop:6,lineHeight:1.5}}>Net is take-home after Social Security (SS) and Medicare. Weeks run Sunday–Saturday and only count days in {MONTH_NAMES[month]}. Income tax isn't included.</div>
+            </div>
+          );
+        })()}
+        {/* Year to date — payroll for the whole year, by month and by person */}
+        {shiftYears.size>0&&(()=>{
+          const total=payOf(yearHrs), done=payOf(yearDone), maxM=Math.max(...yearByMonth,1);
+          const dollars=x=>"$"+Math.round(x).toLocaleString("en-US");   // whole dollars so year totals fit
+          return(
+            <div style={{marginTop:14,background:card,border:`1px solid ${border}`,borderRadius:14,padding:16,animation:"fadeUp 0.3s ease"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:4}}>
+                <span style={{fontSize:11,color:sub,textTransform:"uppercase",letterSpacing:"0.08em",fontWeight:700}}>{year} Payroll</span>
+                <span style={{display:"inline-flex",gap:4}}>
+                  {[[-1,"Previous year","‹"],[1,"Next year","›"]].map(([dir,label,ch])=>(
+                    <button key={dir} aria-label={label} onClick={()=>setYear(y=>y+dir)} className="press"
+                      style={{width:32,height:28,borderRadius:8,border:`1px solid ${border}`,background:"var(--surface-2)",color:text,fontSize:15,cursor:"pointer",fontFamily:"inherit"}}>{ch}</button>
+                  ))}
+                </span>
+              </div>
+              <div style={{display:"flex",gap:8,margin:"10px 0 6px"}}>
+                {[["Payroll",dollars(total.gross),text],["Hours",`${Math.round(yearHrs).toLocaleString()}h`,text],["Take-home",dollars(total.net),green]].map(([l,v,c])=>(
+                  <div key={l} style={{flex:1,minWidth:0,background:"var(--surface-2)",borderRadius:10,padding:"9px 10px"}}>
+                    <div style={{fontSize:10,color:sub,textTransform:"uppercase",letterSpacing:"0.06em"}}>{l}</div>
+                    <div style={{fontSize:15,fontWeight:700,color:c,marginTop:2,fontVariantNumeric:"tabular-nums",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{v}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{fontSize:12,color:sub,marginBottom:12,fontVariantNumeric:"tabular-nums"}}>
+                {!yearHrs?`No shifts in ${year}.`:total.gross-done.gross>0.005?`${money(done.gross)} worked so far · ${money(total.gross-done.gross)} still scheduled`:`${money(done.gross)} worked`}
+              </div>
+              {/* payroll by month: tap a bar to open that month */}
+              <div role="list" aria-label="Payroll by month" style={{display:"grid",gridTemplateColumns:"repeat(12,minmax(0,1fr))",gap:4,alignItems:"end",height:92,marginBottom:4}}>
+                {yearByMonth.map((h,m)=>(
+                  <button key={m} role="listitem" onClick={()=>setMonth(m)} title={`${MONTH_NAMES[m]}: ${money(h*HOURLY_RATE)}`} aria-label={`${MONTH_NAMES[m]}: ${money(h*HOURLY_RATE)}`}
+                    style={{height:"100%",display:"flex",alignItems:"flex-end",background:"none",border:"none",padding:0,cursor:"pointer"}}>
+                    <span style={{width:"100%",height:h?`${Math.max(4,h/maxM*100)}%`:2,borderRadius:"5px 5px 2px 2px",
+                      background:m===month?accent:h?`color-mix(in srgb, ${accent} 38%, transparent)`:border,transition:"height .5s var(--ease-out), background .2s"}}/>
+                  </button>
+                ))}
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(12,minmax(0,1fr))",gap:4,fontSize:9.5,color:sub,textAlign:"center",marginBottom:14}}>
+                {MONTH_NAMES.map((n,m)=><span key={n} style={{color:m===month?text:sub,fontWeight:m===month?700:400}}>{n[0]}</span>)}
+              </div>
+              {/* per person */}
+              {Object.entries(yearPeople).sort((a,b)=>b[1]-a[1]).map(([name,h])=>{const p=payOf(h);return(
+                <div key={name} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 0",borderTop:`1px solid ${border}`}}>
+                  <span style={{width:8,height:8,borderRadius:"50%",background:nameColor(name,50),flexShrink:0}}/>
+                  <span style={{flex:1,minWidth:0,fontSize:14,color:text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{name}<span style={{fontSize:11.5,color:sub}}> · {+h.toFixed(1)}h</span></span>
+                  <span style={{fontSize:13,color:text,fontVariantNumeric:"tabular-nums"}}>{money(p.gross)}</span>
+                  <span style={{fontSize:13,fontWeight:700,color:green,fontVariantNumeric:"tabular-nums",minWidth:78,textAlign:"right"}}>{money(p.net)}</span>
+                </div>
+              );})}
+              <div style={{fontSize:10.5,color:sub,marginTop:6,lineHeight:1.5}}>Gross on the left, take-home on the right. Every shift in {year} counts, including ones still to come. Tap a bar to open that month. Income tax isn't included.</div>
             </div>
           );
         })()}
@@ -4010,15 +4082,6 @@ export default function App(){
           const l=lay&&lay.value?JSON.parse(lay.value):null;
           if(l&&l.size&&Array.isArray(l.zones)&&l.zones.length)setLayout({size:l.size,zones:l.zones,walls:Array.isArray(l.walls)?l.walls:[]});
         }catch(layEx){console.warn("store_layout not loaded:",layEx);}
-        // New year check — delete all shifts from previous years
-        const storedYear=parseInt(localStorage.getItem("shifts_year")||"0");
-        const thisYear=new Date().getFullYear();
-        if(storedYear!==0&&storedYear!==thisYear){
-          const {error:clearErr}=await sb.from("schedule_shifts").delete().neq("id",0);
-          if(!clearErr)localStorage.setItem("shifts_year",String(thisYear));
-        } else if(storedYear===0){
-          localStorage.setItem("shifts_year",String(thisYear));
-        }
         // Load active notification
         const notif=await fetchActiveNotif();
         if(notif&&notif.expiresAt&&new Date(notif.expiresAt)>new Date()){
