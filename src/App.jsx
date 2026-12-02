@@ -109,6 +109,15 @@ function wineOf(item){
   const v=detectVarietal(item.name);return {style:v?styleOfVarietal(v):"Other",varietal:v};
 }
 const wineLabel=item=>{const w=wineOf(item);return w.varietal||w.style;};
+// Search matches the name, and for wine its type and color too ("prosecco" finds every Prosecco, "rose" finds Rosé)
+const fold=t=>(t||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+function itemMatches(i,q){
+  q=fold(q).trim(); if(!q)return true;
+  if(fold(i.name).includes(q))return true;
+  // wine type and color match from the start of a word, so "rose" doesn't pick up every Prosecco
+  if(WINE_SUBS.includes(i.subcategory)){const w=wineOf(i);return new RegExp("\\b"+q.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).test(fold(`${w.varietal} ${w.style}`));}
+  return false;
+}
 const PACK_SUBS       = ["beer","hard_seltzer","soda"];
 const WINE_SUBS       = ["wine"];
 const AUTO_DEPOSIT    = {"Single":0,"4 Pack":0.20,"6 Pack":0.30,"12 Pack":0.60,"15 Pack":0.75,"18 Pack":0.90,"30 Pack":1.50};
@@ -1053,7 +1062,7 @@ function HomeGrid({items,onSelectCategory,isManager,isDev,isDark,onSignIn,onSign
   function handleSearch(val){
     setSearch(val);
     if(!val.trim()){setSearchResults([]);return;}
-    setSearchResults(items.filter(i=>i.name.toLowerCase().includes(val.toLowerCase())).slice(0,10));
+    setSearchResults(items.filter(i=>itemMatches(i,val)).slice(0,10));
   }
   return(
     <div style={{minHeight:"100vh",background:"var(--bg)",color:"var(--text)",fontFamily:"var(--font)",paddingBottom:110,transition:"background 0.4s ease",paddingTop:0,animation:"pageEnter 0.28s var(--ease-out)"}}>
@@ -1295,7 +1304,7 @@ function CategoryPage({category,items,setItems,onBack,onSwitchCategory,isManager
   const filtered=items
     .filter(i=>i.category===category.key)
     .filter(i=>!activeSub||i.subcategory===activeSub)
-    .filter(i=>i.name.toLowerCase().includes(search.toLowerCase()))
+    .filter(i=>itemMatches(i,search))
     .filter(i=>filterPack==="All"||!PACK_SUBS.includes(i.subcategory)||i.packSize===filterPack)
     .filter(i=>filterContainer==="All"||!PACK_SUBS.includes(i.subcategory)||i.containerType===filterContainer)
     .filter(i=>filterWine==="All"||!WINE_SUBS.includes(i.subcategory)||(w=>w.style===filterWine||w.varietal===filterWine)(wineOf(i)))
