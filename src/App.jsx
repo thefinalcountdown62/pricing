@@ -89,14 +89,14 @@ const CONTAINER_TYPES = ["Can","Bottle"];
 // Wine: the style groups the list, the varietal is what's on the label. wine_type stores either one
 // (older items just say "Red"); a varietal in the item's name counts too, so "Meiomi Pinot Noir" is a Pinot Noir.
 const WINE_STYLES={
-  Red:["Cabernet Sauvignon","Merlot","Pinot Noir","Malbec","Zinfandel","Syrah / Shiraz","Chianti / Sangiovese","Tempranillo","Red Blend"],
+  Red:["Cabernet Sauvignon","Cabernet","Merlot","Pinot Noir","Malbec","Zinfandel","Syrah / Shiraz","Chianti / Sangiovese","Tempranillo","Red Blend"],
   White:["Chardonnay","Sauvignon Blanc","Pinot Grigio","Riesling","Moscato","White Blend"],
   "Rosé":[],
   Sparkling:["Prosecco","Champagne","Cava"],
   Other:["Port","Dessert Wine"],
 };
 const WINE_TYPES=Object.keys(WINE_STYLES);
-const VARIETAL_WORDS={"Cabernet Sauvignon":"cabernet","Syrah / Shiraz":"syrah|shiraz","Chianti / Sangiovese":"chianti|sangiovese","Pinot Grigio":"pinot grigio|pinot gris",
+const VARIETAL_WORDS={"Cabernet Sauvignon":"cabernet sauvignon|cab sauv","Cabernet":"cabernet","Syrah / Shiraz":"syrah|shiraz","Chianti / Sangiovese":"chianti|sangiovese","Pinot Grigio":"pinot grigio|pinot gris",
   "Sauvignon Blanc":"sauvignon blanc|sauv blanc","Moscato":"moscato|muscat","Dessert Wine":"dessert|ice ?wine"};
 const VARIETAL_RE=Object.values(WINE_STYLES).flat().map(v=>[v,new RegExp(`\\b(${VARIETAL_WORDS[v]||v.toLowerCase()})\\b`,"i")]);
 function detectVarietal(name){return (VARIETAL_RE.find(([,re])=>re.test(name||""))||[])[0]||"";}
