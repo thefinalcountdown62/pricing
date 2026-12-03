@@ -118,6 +118,8 @@ function itemMatches(i,q){
   if(WINE_SUBS.includes(i.subcategory)){const w=wineOf(i);return new RegExp("\\b"+q.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).test(fold(`${w.varietal} ${w.style}`));}
   return false;
 }
+// whole days from today until a "YYYY-MM-DD" date, counted in local time (0 = today, negative = past)
+function daysUntil(ymd){const [y,m,d]=String(ymd).split("-").map(Number);const t=new Date();return Math.round((new Date(y,m-1,d)-new Date(t.getFullYear(),t.getMonth(),t.getDate()))/864e5);}
 const PACK_SUBS       = ["beer","hard_seltzer","soda"];
 const WINE_SUBS       = ["wine"];
 const AUTO_DEPOSIT    = {"Single":0,"4 Pack":0.20,"6 Pack":0.30,"12 Pack":0.60,"15 Pack":0.75,"18 Pack":0.90,"30 Pack":1.50};
@@ -853,8 +855,8 @@ function ItemCard({item,T,onDelete,onToggle,onEdit,forceExpand=false,canEdit=fal
           <div style={{display:"flex",gap:7,flexWrap:"wrap",alignItems:"center",fontSize:12.5,color:"var(--muted)"}}>
             {(()=>{
               if(oos)return <span style={{...TAG,background:"var(--danger-soft)",color:"var(--danger)",fontWeight:600}}>Out of stock</span>;
-              const d=item.expiryDate?Math.ceil((new Date(item.expiryDate)-new Date())/864e5):99;
-              if(d<=7){const c=d<=3?"var(--danger)":"#d9731a";return <span style={{...TAG,background:d<=3?"var(--danger-soft)":"rgba(230,126,34,.13)",color:c,fontWeight:600}}>{d<=0?"Expired":`Expires in ${d}d`}</span>;}
+              const d=item.expiryDate?daysUntil(item.expiryDate):99;
+              if(d<=7){const c=d<=3?"var(--danger)":"#d9731a";return <span style={{...TAG,background:d<=3?"var(--danger-soft)":"rgba(230,126,34,.13)",color:c,fontWeight:600}}>{d<0?"Expired":d===0?"Expires today":`Expires in ${d}d`}</span>;}
               if(isLowStock)return <span style={{...TAG,background:"rgba(230,126,34,.13)",color:"#d9731a",fontWeight:600}}>Low stock · {item.inventory} left</span>;
               return null;
             })()}
@@ -893,12 +895,12 @@ function ItemCard({item,T,onDelete,onToggle,onEdit,forceExpand=false,canEdit=fal
             {totalLabel&&<div style={{display:"flex",justifyContent:"space-between",marginBottom:10,fontSize:13,color:"var(--muted)"}}><span>Price ${todayPrice.toFixed(2)}{item.taxable&&` + tax $${tax.toFixed(2)}`}{item.deposit>0&&` + deposit $${item.deposit.toFixed(2)}`}</span><span style={{fontWeight:700,color:T.accent}}>${total.toFixed(2)}</span></div>}
             {item.notes&&<div style={{fontSize:13,color:"var(--muted)",marginBottom:10,padding:"9px 11px",background:"var(--surface-2)",borderRadius:10,lineHeight:1.5}}>{item.notes}</div>}
             {item.expiryDate&&(()=>{
-              const days=Math.ceil((new Date(item.expiryDate)-new Date())/(1000*60*60*24));
+              const days=daysUntil(item.expiryDate);
               const color=days<=0?"#e74c3c":days<=3?"#e74c3c":days<=7?"#e67e22":"#27ae60";
               return(
                 <div style={{fontSize:13,color,marginBottom:10,padding:"9px 11px",background:`${color}17`,borderRadius:10,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                  <span>{days<=0?"Expired":days<=7?"Expiring soon":"Next expiry"}</span>
-                  <span style={{fontWeight:700}}>{days<=0?"Expired":days===1?"Tomorrow":`${days} days — ${new Date(item.expiryDate+"T12:00").toLocaleDateString("en",{month:"short",day:"numeric"})}`}</span>
+                  <span>{days<0?"Expired":days<=7?"Expiring soon":"Next expiry"}</span>
+                  <span style={{fontWeight:700}}>{days<0?"Expired":days===0?"Today":days===1?"Tomorrow":`${days} days — ${new Date(item.expiryDate+"T12:00").toLocaleDateString("en",{month:"short",day:"numeric"})}`}</span>
                 </div>
               );
             })()}
@@ -1296,6 +1298,13 @@ function CategoryPage({category,items,setItems,onBack,onSwitchCategory,isManager
     return()=>clearTimeout(t);
   },[scrollToItem]);
 
+  // a new filter, search or sort starts the list from the top, so the first items aren't left under the header
+  const firstFilterRun=useRef(true);
+  useEffect(()=>{
+    if(firstFilterRun.current){firstFilterRun.current=false;return;}
+    if(window.scrollY>0)window.scrollTo(0,0);
+  },[activeSub,filterPack,filterContainer,filterWine,sortBy,search]);
+
   const emptyForm={name:"",dayPrices:[],subcategory:category.subcategories[0].key,price:"",location:"",inventory:"",notes:"",outOfStock:false,mapZone:null,expiryDate:"",gilliesRecommendation:false,taxable:false,...emptyAlcoholForm(category.subcategories[0].key)};
   const [form,setForm]=useState(emptyForm);
 
@@ -1379,16 +1388,19 @@ function CategoryPage({category,items,setItems,onBack,onSwitchCategory,isManager
       // only sent when there are day prices (or were), so nothing else depends on the column existing
       ...(dayPricesOut.length||editItem?.dayPrices?.length?{day_prices:dayPricesOut.length?JSON.stringify(dayPricesOut):null}:{}),
     };
+    let saved=false;
     try{
       if(editItem){
-        const {error}=await sb.from("items").update(row).eq("id",editItem.id);
-        if(!error)setItems(prev=>prev.map(i=>i.id===editItem.id?{...i,...base,...extra}:i));
+        const {data,error}=await sb.from("items").update(row).eq("id",editItem.id).select();
+        if(!error&&data?.length){saved=true;setItems(prev=>prev.map(i=>i.id===editItem.id?rowToItem(data[0]):i));}
       } else {
         const {data,error}=await sb.from("items").insert(row).select().single();
-        if(!error&&data)setItems(prev=>[...prev,{id:data.id,category:category.key,...base,...extra}]);
+        if(!error&&data){saved=true;setItems(prev=>[...prev,rowToItem(data)]);}
       }
     }catch(e){console.error("Save error:",e);}
-    setSyncing(false);setEditItem(null);setShowForm(false);setForm(emptyForm);
+    setSyncing(false);
+    if(!saved){window.alert("Couldn't save. Check your connection, or sign in again, then try again.");return;}
+    setEditItem(null);setShowForm(false);setForm(emptyForm);
   }
 
   // Pack size groups for beer view
@@ -1440,16 +1452,13 @@ function CategoryPage({category,items,setItems,onBack,onSwitchCategory,isManager
             <div style={{display:"flex",gap:10}}>
               <button onClick={()=>setConfirmDelete(null)} className="press" style={{...ACTION_BTN("var(--muted)"),flex:1,minHeight:48,fontSize:15}}>Cancel</button>
               <button onClick={async()=>{
-                if(confirmDelete.ids){
-                  await sb.from("items").delete().in("id",confirmDelete.ids);
-                  setItems(prev=>prev.filter(i=>!confirmDelete.ids.includes(i.id)));
-                  setSelected(new Set());
-                  setMassSelectMode(false);
-                } else {
-                  await sb.from("items").delete().eq("id",confirmDelete.id);
-                  setItems(prev=>prev.filter(i=>i.id!==confirmDelete.id));
-                }
+                const ids=confirmDelete.ids||[confirmDelete.id];
+                const {data,error}=await sb.from("items").delete().in("id",ids).select("id");
+                const gone=new Set((data||[]).map(r=>r.id));
+                setItems(prev=>prev.filter(i=>!gone.has(i.id)));
+                if(confirmDelete.ids){setSelected(new Set());setMassSelectMode(false);}
                 setConfirmDelete(null);
+                if(error||gone.size<ids.length)window.alert("Couldn't delete "+(ids.length>1?"every item":"that item")+". Check your connection, or sign in again, then try again.");
               }} className="press" style={{...ACTION_BTN("#fff","var(--danger)"),flex:2,minHeight:48,fontSize:15,fontWeight:700}}>Delete</button>
             </div>
           </div>
@@ -1745,9 +1754,9 @@ function CategoryPage({category,items,setItems,onBack,onSwitchCategory,isManager
                 </div>
                 <input type="date" value={form.expiryDate} onChange={e=>setForm(f=>({...f,expiryDate:e.target.value}))} className="field" style={{...inp,colorScheme:isDark?"dark":"light"}}/>
                 {form.expiryDate&&(()=>{
-                  const days=Math.ceil((new Date(form.expiryDate)-new Date())/(1000*60*60*24));
+                  const days=daysUntil(form.expiryDate);
                   const color=days<=3?"#e74c3c":days<=7?"#e67e22":"#27ae60";
-                  return <div style={{fontSize:11,color,marginTop:4,fontWeight:600}}>{days<=0?"Expired":days===1?"Expires tomorrow":`Expires in ${days} day${days!==1?"s":""}`}</div>;
+                  return <div style={{fontSize:11,color,marginTop:4,fontWeight:600}}>{days<0?"Expired":days===0?"Expires today":days===1?"Expires tomorrow":`Expires in ${days} day${days!==1?"s":""}`}</div>;
                 })()}
               </div>
             )}
@@ -1802,7 +1811,8 @@ function CategoryPage({category,items,setItems,onBack,onSwitchCategory,isManager
                   <ItemCard item={item} T={T} canEdit={isManager} onEdit={()=>openEdit(item)}
                     forceExpand={isHighlighted}
                     onDelete={()=>{if(!requireManager())return;setConfirmDelete({id:item.id,name:item.name});}}
-                    onToggle={()=>{if(!requireManager())return;const newOos=!item.outOfStock;sb.from('items').update({out_of_stock:newOos}).eq('id',item.id);setItems(prev=>prev.map(i=>i.id===item.id?{...i,outOfStock:newOos}:i));}}/>
+                    onToggle={()=>{if(!requireManager())return;const newOos=!item.outOfStock;const put=v=>setItems(prev=>prev.map(i=>i.id===item.id?{...i,outOfStock:v}:i));put(newOos);
+                      sb.from('items').update({out_of_stock:newOos}).eq('id',item.id).select('id').then(({data,error})=>{if(error||!data?.length){put(!newOos);window.alert("Couldn't save. Check your connection, or sign in again, then try again.");}},()=>{put(!newOos);window.alert("Couldn't save. Check your connection, or sign in again, then try again.");});}}/>
                 </SwipeRow>
               </div>
             );
@@ -2555,13 +2565,15 @@ async function saveShiftToSupabase(dayKey,shift){
 }
 
 async function updateShiftInSupabase(id,shift){
-  await sb.from("schedule_shifts").update({
+  const {data,error}=await sb.from("schedule_shifts").update({
     name:shift.name,start_time:shift.startTime,end_time:shift.endTime,notes:shift.notes||""
-  }).eq("id",id);
+  }).eq("id",id).select("id");
+  if(error||!data?.length)throw error||new Error("not saved");
 }
 
 async function deleteShiftFromSupabase(id){
-  await sb.from("schedule_shifts").delete().eq("id",id);
+  const {data,error}=await sb.from("schedule_shifts").delete().eq("id",id).select("id");
+  if(error||!data?.length)throw error||new Error("not deleted");
 }
 
 function toMin(t){const [h,m]=(t||"0:0").split(":").map(Number);return h*60+(m||0);}
@@ -2695,20 +2707,24 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
 
   useEffect(()=>{saveMonth({month,year});},[month,year]);
 
-  // Load shifts from Supabase on mount
+  // Load shifts from Supabase, and again once a manager signs in (shifts are only readable when signed in)
   useEffect(()=>{
+    setShiftsLoading(true);
     fetchShifts().then(data=>{setShifts(data);setShiftsLoading(false);}).catch(()=>setShiftsLoading(false));
     sb.from("app_settings").select("value").eq("key","staff_list").maybeSingle()
       .then(({data})=>{try{setStaff(data?.value?JSON.parse(data.value):[]);}catch{setStaff([]);}})
       .catch(()=>setStaff([]));
-  },[]);
-  // First run: build the staff list from names already on the schedule
+  },[isManager]);
+  // First run: build the staff list from names already on the schedule (once, so removing everyone sticks)
+  const staffSeeded=useRef(false);
   useEffect(()=>{
-    if(staff===null||shiftsLoading||staff.length)return;
+    if(!isManager||staff===null||shiftsLoading||staffSeeded.current)return;
+    staffSeeded.current=true;
+    if(staff.length)return;
     const seen=new Map();
     Object.values(shifts).flat().forEach(x=>{const n=(x.name||"").trim().replace(/\s+/g," ");if(n&&!seen.has(n.toLowerCase()))seen.set(n.toLowerCase(),n);});
     if(seen.size)saveStaff([...seen.values()].map((name,i)=>({name,hue:STAFF_HUES[i%STAFF_HUES.length]})));
-  },[staff,shiftsLoading]);
+  },[staff,shiftsLoading,isManager]);
 
   function saveStaff(list){
     setStaff(list);
@@ -2761,15 +2777,21 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
     if(!shiftForm.name.trim())return;
     const key=dayKey(focusDay);
     const arr=[...(shifts[key]||[])];
-    if(editShift!==null){
-      // Update existing
-      const existing=arr[editShift];
-      await updateShiftInSupabase(existing.id,shiftForm);
-      arr[editShift]={...existing,...shiftForm};
-    } else {
-      // Insert new
-      const newId=await saveShiftToSupabase(key,shiftForm);
-      arr.push({...shiftForm,id:newId});
+    try{
+      if(editShift!==null){
+        // Update existing
+        const existing=arr[editShift];
+        if(!existing)throw new Error("missing shift");
+        await updateShiftInSupabase(existing.id,shiftForm);
+        arr[editShift]={...existing,...shiftForm};
+      } else {
+        // Insert new
+        const newId=await saveShiftToSupabase(key,shiftForm);
+        arr.push({...shiftForm,id:newId});
+      }
+    }catch{
+      flash("Couldn't save the shift. Check your connection, or sign in again.");
+      return;
     }
     setShifts(prev=>({...prev,[key]:arr}));
     setShiftForm({name:"",startTime:"09:00",endTime:"17:00",notes:""});
@@ -2780,9 +2802,13 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
     const key=dayKey(day);
     const arr=[...(shifts[key]||[])];
     const shift=arr[idx];
-    if(shift?.id)await deleteShiftFromSupabase(shift.id);
+    if(shift?.id){
+      try{await deleteShiftFromSupabase(shift.id);}
+      catch{flash("Couldn't delete the shift. Check your connection, or sign in again.");return;}
+    }
     arr.splice(idx,1);
     setShifts(prev=>({...prev,[key]:arr}));
+    setEditShift(null);setShowShiftForm(false);
   }
 
   function nameColor(name,lightness){
@@ -2834,7 +2860,7 @@ function SchedulePage({isManager,isDark,onUnlock,storeHours=DEFAULT_HOURS,preset
           </div>
         </div>
         <div style={{padding:"14px"}}>
-          {notice&&<div style={{background:"var(--success-soft)",border:`1px solid ${green}55`,color:green,borderRadius:10,padding:"10px 12px",fontSize:13,marginBottom:12,animation:"slideDown 0.2s ease"}}>{notice}</div>}
+          {notice&&<div style={{background:notice.startsWith("Couldn't")?"var(--danger-soft)":"var(--success-soft)",border:`1px solid ${notice.startsWith("Couldn't")?"var(--danger)":green+"55"}`,color:notice.startsWith("Couldn't")?"var(--danger)":green,borderRadius:10,padding:"10px 12px",fontSize:13,marginBottom:12,animation:"slideDown 0.2s ease"}}>{notice}</div>}
 
           {showShiftForm&&(
             <div style={{background:card,border:`1px solid ${border}`,borderRadius:14,padding:16,marginBottom:14,animation:"slideDown 0.22s var(--ease-out)"}}>
@@ -3320,13 +3346,15 @@ function CashPage({isDark,taxRate=DEFAULT_TAX_RATE}){
     if(val==="±"){setDisplay(d=>String(-parseFloat(d)));return;}
     if(val==="%"){setDisplay(d=>String(parseFloat(d)/100));return;}
     if(val==="⌫"){setDisplay(d=>d.length>1?d.slice(0,-1):"0");return;}
-    if(["+","-","×","÷"].includes(val)){setPrev(parseFloat(display));setOp(val);setFresh(true);return;}
+    const run=()=>{const cur=parseFloat(display);const res=op==="+"?prev+cur:op==="-"?prev-cur:op==="×"?prev*cur:op==="÷"&&cur!==0?prev/cur:cur;return parseFloat(res.toFixed(10));};
+    if(["+","-","×","÷"].includes(val)){
+      // 2 + 3 + … works out 2 + 3 first, so chained sums keep every number
+      if(op&&prev!=null&&!fresh){const r=run();setDisplay(String(r));setPrev(r);}
+      else setPrev(parseFloat(display));
+      setOp(val);setFresh(true);return;
+    }
     if(val==="="){
-      if(op&&prev!=null){
-        const cur=parseFloat(display);
-        const res=op==="+"?prev+cur:op==="-"?prev-cur:op==="×"?prev*cur:op==="÷"&&cur!==0?prev/cur:cur;
-        setDisplay(String(parseFloat(res.toFixed(10))));setPrev(null);setOp(null);setFresh(true);
-      }
+      if(op&&prev!=null){setDisplay(String(run()));setPrev(null);setOp(null);setFresh(true);}
       return;
     }
     if(val==="."){
@@ -3340,8 +3368,10 @@ function CashPage({isDark,taxRate=DEFAULT_TAX_RATE}){
 
   const calcRows=[["C","±","%","÷"],["7","8","9","×"],["4","5","6","-"],["1","2","3","+"],["⌫","0",".","="]];
   const cashTotal=DENOMINATIONS.reduce((sum,d,i)=>sum+(counts[i]||0)*d.value,0);
-  const taxAmt=taxInput?parseFloat(taxInput)*taxRate:0;
-  const taxTotal=taxInput?parseFloat(taxInput)+(taxMode==="add"?taxAmt:-taxAmt):0;
+  // "add" puts tax on top of a price; "remove" backs the tax out of a total that already includes it
+  const taxBase=taxInput?parseFloat(taxInput)||0:0;
+  const taxTotal=taxMode==="add"?taxBase*(1+taxRate):taxBase/(1+taxRate);
+  const taxAmt=taxMode==="add"?taxTotal-taxBase:taxBase-taxTotal;
 
   return(
     <div style={{minHeight:"100vh",background:bg,fontFamily:"var(--font)",paddingBottom:80,animation:"pageEnter 0.28s var(--ease-out)"}}>
@@ -3858,13 +3888,15 @@ function UpdateLogPage({isDark,isDev}){
   async function addLog(){
     if(!form.title.trim())return;
     const row={version:form.version.trim()||null,title:form.title.trim(),notes:form.notes.trim(),created_at:new Date().toISOString()};
-    const {data}=await sb.from("update_logs").insert(row).select().single();
-    if(data)setLogs(prev=>[data,...prev]);
+    const {data,error}=await sb.from("update_logs").insert(row).select().single();
+    if(error||!data){window.alert("Couldn't save the update. Check your connection and sign-in, then try again.");return;}
+    setLogs(prev=>[data,...prev]);
     setForm({version:"",title:"",notes:""});setShowForm(false);
   }
 
   async function deleteLog(id){
-    await sb.from("update_logs").delete().eq("id",id);
+    const {data,error}=await sb.from("update_logs").delete().eq("id",id).select("id");
+    if(error||!data?.length){window.alert("Couldn't delete that entry. Check your connection and sign-in, then try again.");return;}
     setLogs(prev=>prev.filter(l=>l.id!==id));
   }
 
@@ -4237,7 +4269,7 @@ export default function App(){
       <div ref={bannerRef} style={{position:"fixed",top:0,left:"50%",transform:"translateX(-50%)",width:"100%",maxWidth:480,zIndex:200,background:"var(--bg)"}}>
         {managerDisabled&&!isDev&&<NotifBanner notif={{message:"Manager permissions are temporarily disabled",color:"red"}} icon="lock"/>}
         {activeNotif&&!managerDisabled&&notifKey(activeNotif)!==hiddenNotif&&<NotifBanner key={notifKey(activeNotif)} notif={activeNotif}
-          onExpire={()=>{setActiveNotif(null);saveActiveNotif(null);}}
+          onExpire={()=>{setActiveNotif(null);if(isDev)saveActiveNotif(null);}}
           onDismiss={()=>{const k=notifKey(activeNotif);setHiddenNotif(k);try{localStorage.setItem("notif-hidden",k);}catch{}}}/>}
       </div>
       <div style={{height:bannerOffset}}/>
